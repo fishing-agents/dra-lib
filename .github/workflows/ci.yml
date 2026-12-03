@@ -59,6 +59,7 @@ jobs:
           - {target: FuzzDecode, package: ./checkpoint/}
           - {target: FuzzLegacy, package: ./checkpoint/}
           - {target: FuzzRoundTrip, package: ./checkpoint/}
+          - {target: FuzzTestExtension, package: ./checkpoint/checkpointtest/}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
