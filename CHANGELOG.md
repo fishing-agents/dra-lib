@@ -7,6 +7,52 @@ needs a new checkpoint API version (with conversion), not just a new release.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the store writes `api/checkpoint/v2` and is generic over a
+  driver extension: `NewStore[N, C, D]`, `Options[N, C, D]`,
+  `Checkpoint[N, C, D]`. The core is the KEP set v2 (4381, 4817, 5075, 5304):
+  claims with status and lifecycle (`PrepareAborted`, `abortedAt`), the
+  kubelet device reference with `shareID` and `metadata`, CDI edits.
+  Driver-only state is the typed payload of the driver's extension at node,
+  claim and device level, with its own name, schema version, codecs,
+  forward-only migrations and legacy readers. A store without an extension
+  (`None`) keeps only the core. dra-lib names no vendor.
+- v1 files are read and converted to v2 (`v2.ConvertFromV1`): every member
+  that is not a core field moves verbatim into the driver payload of its level,
+  as extension version 1. Nothing writes v1 again. A newer core or extension
+  version, another extension, or payloads the store cannot decode are refused
+  and the file is left alone. The vendor structs of `api/checkpoint/v1` stay
+  for v0.1.0 importers; dra-lib no longer uses them.
+- **Breaking:** the built-in legacy checkpointmanager reader reads only the
+  vendor-neutral layout (claims as lists of kubelet plugin devices). A legacy
+  file with any other member, such as the AMD and NVIDIA layouts, is refused
+  with the member named and left alone; the driver reads it with its own
+  `Extension.Legacy` reader.
+- `FuzzDecodeV1` is `FuzzDecode` and reads v1 and v2.
+
+### Added
+
+- `api/checkpoint/v2`: the v2 types and `ConvertFromV1`.
+- `checkpoint`: `Extension`, `Codec`, `JSONCodec`, `RawPayloads`, `None`,
+  `ErrNotThisLayout`.
+- `checkpoint.VerifyLegacyChecksums`, for a driver's `Extension.Legacy`
+  readers to check a checkpointmanager file before reading it.
+- `checkpoint/checkpointtest`: `FuzzExtension`, for drivers to fuzz their
+  extension's codecs, migrations and legacy readers from their fixtures.
+
+### Removed
+
+- The AMD and NVIDIA legacy layouts from the built-in reader, and their
+  fixtures. They belong to the drivers.
+
+### Open questions
+
+- Strict decoding: the core decoder and `JSONCodec` still ignore unknown
+  fields (`Strict: false`), as in v0.1.0. Version checks refuse newer schemas;
+  whether unknown fields within a known version should also be refused is
+  undecided.
+
 ## [0.1.0] - 2026-12-01
 
 ### Added
