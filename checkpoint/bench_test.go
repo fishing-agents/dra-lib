@@ -25,13 +25,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	cdispec "tags.cncf.io/container-device-interface/specs-go"
 
-	api "github.com/Project-HAMi/dra-lib/api/checkpoint/v1"
+	api "github.com/Project-HAMi/dra-lib/api/checkpoint/v2"
 )
 
-// The legacy side is what the kubelet checkpointmanager did for the AMD and
-// Ascend drivers: legacyTestCheckpoint (marshal, hash, marshal again on write;
-// unmarshal, marshal, hash on read) and a temp file that is fsynced and
-// renamed.
+// The legacy side is what the kubelet checkpointmanager did for drivers that
+// stored claims as device lists: legacyTestCheckpoint (marshal, hash, marshal
+// again on write; unmarshal, marshal, hash on read) and a temp file that is
+// fsynced and renamed.
 
 func benchEdits(i int) cdispec.ContainerEdits {
 	return cdispec.ContainerEdits{
@@ -88,13 +88,13 @@ func benchClaim(i, devices int) ([]*legacyTestDevice, api.PreparedClaim) {
 	return legacy, claim
 }
 
-func benchCheckpoints(c benchCase) (*legacyTestCheckpoint, *api.Checkpoint) {
+func benchCheckpoints(c benchCase) (*legacyTestCheckpoint, *benchCheckpoint) {
 	legacy := &legacyTestCheckpoint{V1: &legacyTestClaimsV1{PreparedClaims: map[string][]*legacyTestDevice{}}}
-	current := &api.Checkpoint{DriverName: testDriver}
+	current := &benchCheckpoint{Core: &api.Checkpoint{DriverName: testDriver}}
 	for i := range c.claims {
 		legacyDevices, claim := benchClaim(i, c.devices)
 		legacy.V1.PreparedClaims[benchUID(i)] = legacyDevices
-		current.PreparedClaims = append(current.PreparedClaims, claim)
+		current.Core.PreparedClaims = append(current.Core.PreparedClaims, claim)
 	}
 	return legacy, current
 }
@@ -161,7 +161,7 @@ func BenchmarkWrite(b *testing.B) {
 			}
 			reportFileSize(b, path)
 		})
-		b.Run("v1/"+c.String(), func(b *testing.B) {
+		b.Run("v2/"+c.String(), func(b *testing.B) {
 			s := benchStore(b)
 			b.ReportAllocs()
 			for b.Loop() {
@@ -190,7 +190,7 @@ func BenchmarkRead(b *testing.B) {
 			}
 			reportFileSize(b, path)
 		})
-		b.Run("v1/"+c.String(), func(b *testing.B) {
+		b.Run("v2/"+c.String(), func(b *testing.B) {
 			s := benchStore(b)
 			if err := s.Write(current); err != nil {
 				b.Fatal(err)
@@ -230,19 +230,20 @@ func BenchmarkPrepareCycle(b *testing.B) {
 			}
 			reportFileSize(b, path)
 		})
-		b.Run("v1/"+c.String(), func(b *testing.B) {
+		b.Run("v2/"+c.String(), func(b *testing.B) {
 			s := benchStore(b)
 			if err := s.Write(current); err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				err := s.Update(func(cp *api.Checkpoint) error {
-					if last := len(cp.PreparedClaims) - 1; cp.PreparedClaims[last].UID == claim.UID {
-						cp.PreparedClaims[last] = claim
+				err := s.Update(func(cp *benchCheckpoint) error {
+					claims := cp.Core.PreparedClaims
+					if last := len(claims) - 1; claims[last].UID == claim.UID {
+						claims[last] = claim
 						return nil
 					}
-					cp.PreparedClaims = append(cp.PreparedClaims, claim)
+					cp.Core.PreparedClaims = append(claims, claim)
 					return nil
 				})
 				if err != nil {
@@ -254,8 +255,12 @@ func BenchmarkPrepareCycle(b *testing.B) {
 	}
 }
 
-func benchStore(b *testing.B) *Store {
-	s, err := NewStore(filepath.Join(b.TempDir(), "checkpoint.json"), Options{Group: testGroup, DriverName: testDriver})
+// The benchmarks store core state only, like the v1 benchmarks they compare
+// with: the same claims, devices and CDI edits.
+type benchCheckpoint = Checkpoint[None, None, None]
+
+func benchStore(b *testing.B) *Store[None, None, None] {
+	s, err := NewStore(filepath.Join(b.TempDir(), "checkpoint.json"), Options[None, None, None]{Group: testGroup, DriverName: testDriver})
 	if err != nil {
 		b.Fatal(err)
 	}

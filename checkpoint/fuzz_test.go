@@ -26,11 +26,10 @@ import (
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	cdispec "tags.cncf.io/container-device-interface/specs-go"
 
-	api "github.com/Project-HAMi/dra-lib/api/checkpoint/v1"
+	apiv2 "github.com/Project-HAMi/dra-lib/api/checkpoint/v2"
 )
 
 // slowQuantity matches quantities with a large negative exponent, for which
@@ -39,42 +38,46 @@ import (
 // workers keep running.
 var slowQuantity = regexp.MustCompile(`[eE]-0*[0-9]{6,}`)
 
-var legacyFixtures = []string{
-	"testdata/legacy-amd.json",
-	"testdata/legacy-ascend.json",
-	"testdata/legacy-nvidia.json",
-	"testdata/legacy-nvidia-v1.json",
-}
+var legacyFixtures = []string{"testdata/legacy-device-list.json"}
 
-func fuzzStore(t testing.TB, driverName string) *Store {
-	t.Helper()
-	s, err := NewStore(filepath.Join(t.TempDir(), "checkpoint.json"), Options{Group: testGroup, DriverName: driverName})
-	if err != nil {
-		t.Fatal(err)
+// encode is what Write puts in the file, without writing it.
+func encode(s *testStore, cp *testCheckpoint) ([]byte, error) {
+	defer func() { clearPayloads(cp.Core) }()
+	if err := s.prepareWrite(cp); err != nil {
+		return nil, err
 	}
-	return s
+	var buf bytes.Buffer
+	err := s.encoder.Encode(cp.Core, &buf)
+	return buf.Bytes(), err
 }
 
-// FuzzDecodeV1 decodes arbitrary bytes as a v1 checkpoint: it must not panic,
-// and a decoded checkpoint must survive encode+decode unchanged.
-func FuzzDecodeV1(f *testing.F) {
-	s := fuzzStore(f, testDriver)
+// FuzzDecode reads arbitrary bytes as a v1 or v2 checkpoint: it must not
+// panic, and a checkpoint that reads must encode, and read back to the same
+// encoding.
+func FuzzDecode(f *testing.F) {
+	s, _ := newTestStore(f)
 	for _, fixture := range legacyFixtures {
 		legacy, err := os.ReadFile(fixture)
 		if err != nil {
 			f.Fatal(err)
 		}
-		cp, err := readLegacy(legacy)
+		seed, path := newTestStore(f)
+		if err := os.WriteFile(path, legacy, 0o600); err != nil {
+			f.Fatal(err)
+		}
+		if _, err := seed.Read(); err != nil {
+			f.Fatal(err)
+		}
+		migrated, err := os.ReadFile(path)
 		if err != nil {
 			f.Fatal(err)
 		}
-		cp.DriverName = testDriver
-		var buf bytes.Buffer
-		if err := s.encoder.Encode(cp, &buf); err != nil {
-			f.Fatal(err)
-		}
-		f.Add(buf.Bytes())
+		f.Add(migrated)
 	}
+	if v1File, err := os.ReadFile("testdata/v1-checkpoint.json"); err == nil {
+		f.Add(v1File)
+	}
+	f.Add([]byte(`{"apiVersion":"` + testGroup + `/v2","kind":"Checkpoint","driverName":"` + testDriver + `"}`))
 	f.Add([]byte(`{"apiVersion":"` + testGroup + `/v1","kind":"Checkpoint","driverName":"` + testDriver + `"}`))
 	f.Add([]byte(`{}`))
 	// A quantity for which Quantity.Cmp does not finish.
@@ -85,25 +88,26 @@ func FuzzDecodeV1(f *testing.F) {
 		if isLegacy(data) || slowQuantity.Match(data) {
 			return // FuzzLegacy covers legacy input.
 		}
-		first, err := s.decode(data)
+		first, err := s.parse(data)
 		if err != nil {
 			return
 		}
 		// Compare encoded bytes, not objects: Quantity.Cmp does not finish
 		// for quantities with huge exponents.
-		var once, twice bytes.Buffer
-		if err := s.encoder.Encode(first, &once); err != nil {
+		once, err := encode(s, first)
+		if err != nil {
 			t.Fatalf("encode a decoded checkpoint: %v", err)
 		}
-		second, err := s.decode(once.Bytes())
+		second, err := s.parse(once)
 		if err != nil {
-			t.Fatalf("decode an encoded checkpoint: %v\n%s", err, once.Bytes())
+			t.Fatalf("decode an encoded checkpoint: %v\n%s", err, once)
 		}
-		if err := s.encoder.Encode(second, &twice); err != nil {
+		twice, err := encode(s, second)
+		if err != nil {
 			t.Fatalf("encode the round-tripped checkpoint: %v", err)
 		}
-		if !bytes.Equal(once.Bytes(), twice.Bytes()) {
-			t.Fatalf("round trip changed the checkpoint:\n%s\n%s", once.Bytes(), twice.Bytes())
+		if !bytes.Equal(once, twice) {
+			t.Fatalf("round trip changed the checkpoint:\n%s\n%s", once, twice)
 		}
 	})
 }
@@ -133,13 +137,12 @@ func FuzzLegacy(f *testing.F) {
 		if !isLegacy(data) || slowQuantity.Match(data) {
 			return
 		}
-		s := fuzzStore(t, testDriver)
+		s, _ := newTestStore(t)
 		if err := os.WriteFile(s.path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		verifyErr := verifyLegacyChecksums(data)
-		got, err := s.Read()
-		if err != nil {
+		verifyErr := VerifyLegacyChecksums(data)
+		if _, err := s.Read(); err != nil {
 			after, readErr := os.ReadFile(s.path)
 			if readErr != nil || !bytes.Equal(after, data) {
 				t.Fatalf("a rejected legacy checkpoint was modified: %v", err)
@@ -149,21 +152,22 @@ func FuzzLegacy(f *testing.F) {
 		if verifyErr != nil {
 			t.Fatalf("legacy checkpoint with a bad checksum was accepted: %v", verifyErr)
 		}
+		migrated, err := os.ReadFile(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		again, err := s.Read()
 		if err != nil {
 			t.Fatalf("read the migrated checkpoint: %v", err)
 		}
 		// Compare encoded bytes: Quantity.Cmp does not finish for quantities
 		// with huge exponents, which a legacy claim status can carry.
-		var gotData, againData bytes.Buffer
-		if err := s.encoder.Encode(got, &gotData); err != nil {
+		encoded, err := encode(s, again)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.encoder.Encode(again, &againData); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(gotData.Bytes(), againData.Bytes()) {
-			t.Fatalf("migrated checkpoint reads back differently:\n%s\n%s", gotData.Bytes(), againData.Bytes())
+		if !bytes.Equal(migrated, encoded) {
+			t.Fatalf("migrated checkpoint reads back differently:\n%s\n%s", migrated, encoded)
 		}
 	})
 }
@@ -171,67 +175,58 @@ func FuzzLegacy(f *testing.F) {
 // FuzzRoundTrip writes a checkpoint built from fuzzed fields and reads it
 // back; a store for another driver must refuse it.
 func FuzzRoundTrip(f *testing.F) {
-	f.Add("uid-1", "uid-2", testDriver, "gpu-0", "gpu-1", int32(1), int32(50), "1g.10gb", int64(4<<30), "A=1", "/dev/nvidia0", "nps4")
-	f.Add("", "", "x", "", "", int32(-1), int32(0), "", int64(0), "", "", "")
+	f.Add("uid-1", "uid-2", testDriver, "gpu-0", "gpu-1", int32(1), "gpu", "A=1", "/dev/gpu0", "nps4")
+	f.Add("", "x", "x", "", "", int32(-1), "", "", "", "")
 
-	f.Fuzz(func(t *testing.T, uid1, uid2, driverName, device1, device2 string, slot, cores int32, profile string, memory int64, env, devicePath, mode string) {
+	f.Fuzz(func(t *testing.T, uid1, uid2, driverName, device1, device2 string, slot int32, request, env, devicePath, mode string) {
 		// Kubernetes API strings are UTF-8; JSON replaces invalid bytes.
-		for _, s := range []string{uid1, uid2, driverName, device1, device2, profile, env, devicePath, mode} {
+		for _, s := range []string{uid1, uid2, driverName, device1, device2, request, env, devicePath, mode} {
 			if !utf8.ValidString(s) {
 				return
 			}
 		}
-		if driverName == "" {
+		if driverName == "" || uid1 == uid2 {
 			return
 		}
-		checkpoint := &api.Checkpoint{
-			DriverName: driverName,
-			NodeBootID: uid2,
-			Partitioning: &api.NodePartitioning{
-				Modes: []api.PartitionMode{{Device: device1, Kind: api.PartitionModeKindMemory, Mode: mode}},
-				AMD:   &api.AMDNodePartitioning{AssignedSlots: []api.AMDAssignedSlot{{GPUIndex: slot, ShareKey: uid1, Slot: slot}}},
+		share := types.UID(uid2)
+		cp := &testCheckpoint{
+			Core: &apiv2.Checkpoint{
+				DriverName: driverName,
+				NodeBootID: uid2,
+				PreparedClaims: []apiv2.PreparedClaim{
+					{
+						UID:   types.UID(uid1),
+						State: apiv2.PrepareStateCompleted,
+						Devices: []apiv2.PreparedDevice{{
+							Device:         apiv2.Device{Requests: []string{request}, PoolName: driverName, DeviceName: device1, CDIDeviceIDs: []string{device2}, ShareID: &share},
+							ContainerEdits: &apiv2.ContainerEdits{ContainerEdits: cdispec.ContainerEdits{Env: []string{env}, DeviceNodes: []*cdispec.DeviceNode{{Path: devicePath}}}},
+						}},
+					},
+					{UID: types.UID(uid2), Devices: []apiv2.PreparedDevice{{Device: apiv2.Device{DeviceName: device2}}}},
+				},
 			},
-			PreparedClaims: []api.PreparedClaim{
-				{
-					UID:   types.UID(uid1),
-					State: api.PrepareStateCompleted,
-					Devices: []api.PreparedDevice{{
-						Device:         api.Device{Requests: []string{profile}, PoolName: driverName, DeviceName: device1, CDIDeviceIDs: []string{device2}},
-						ContainerEdits: &api.ContainerEdits{ContainerEdits: cdispec.ContainerEdits{Env: []string{env}, DeviceNodes: []*cdispec.DeviceNode{{Path: devicePath}}}},
-						Partition:      &api.Partition{Type: api.PartitionTypeHard, Profile: profile, ParentDevice: device2, Cores: &cores, AMD: &api.AMDPartition{Slot: &slot}},
-						AMD:            &api.AMDDevice{ShareKey: uid2},
-					}},
-				},
-				{
-					UID: types.UID(uid2),
-					Devices: []api.PreparedDevice{{
-						Device:    api.Device{DeviceName: device2},
-						Partition: &api.Partition{Type: api.PartitionTypeSoft, NVIDIA: &api.NVIDIAPartition{GIID: slot, CIID: cores, MIGUUID: uid1}},
-						NVIDIA:    &api.NVIDIADevice{Group: slot, Type: api.NVIDIADeviceTypeMIG, UUID: device1},
-					}},
-				},
+			Node:   &testNode{GPU: &testNodeState{Modes: []string{mode}}},
+			Claims: map[types.UID]*testClaim{types.UID(uid1): {GPU: &testClaimState{Groups: []string{env}}}},
+			Devices: map[types.UID][]*testDevice{
+				types.UID(uid1): {{GPU: &testDeviceState{Slot: &slot, Share: uid2}}},
+				types.UID(uid2): {{GPU: &testDeviceState{Share: device1}}},
 			},
 		}
-		// Memory is built from bytes: quantities parsed from arbitrary strings
-		// can have exponents for which Quantity.Cmp does not finish.
-		checkpoint.PreparedClaims[0].Devices[0].Partition.Memory = resource.NewQuantity(memory, resource.BinarySI)
 
-		s := fuzzStore(t, driverName)
-		if err := s.Write(checkpoint); err != nil {
+		s := openStore(t, filepath.Join(t.TempDir(), "checkpoint.json"), driverName, newTestExtension())
+		if err := s.Write(cp); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 		got, err := s.Read()
 		if err != nil {
 			t.Fatalf("read: %v", err)
 		}
-		if !equality.Semantic.DeepEqual(checkpoint, got) {
-			t.Fatalf("round trip changed the checkpoint:\n%#v\n%#v", checkpoint, got)
+		cp.Core.Extension = &apiv2.ExtensionRef{Name: testExtension, Version: 1}
+		if !equality.Semantic.DeepEqual(cp, got) {
+			t.Fatalf("round trip changed the checkpoint:\n%#v\n%#v", cp, got)
 		}
 
-		other, err := NewStore(s.path, Options{Group: testGroup, DriverName: driverName + "-other"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		other := openStore(t, s.path, driverName+"-other", newTestExtension())
 		if _, err := other.Read(); err == nil || !strings.Contains(err.Error(), "driverName") {
 			t.Fatalf("a checkpoint of driver %q was not refused by another driver: %v", driverName, err)
 		}

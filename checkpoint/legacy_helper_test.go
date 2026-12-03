@@ -34,7 +34,7 @@ type legacyTestCheckpoint struct {
 	V1       *legacyTestClaimsV1 `json:"v1,omitempty"`
 }
 
-// legacyTestClaimsV1 is the AMD and Ascend payload: claims as device lists.
+// legacyTestClaimsV1 is the vendor-neutral payload: claims as device lists.
 type legacyTestClaimsV1 struct {
 	PreparedClaims map[string][]*legacyTestDevice `json:"preparedClaims,omitempty"`
 }
