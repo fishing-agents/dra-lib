@@ -26,9 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 )
 
-// TestRoundTrip fuzz-tests the v1 types through the scheme. v1 is the only
-// version, so the external-types variant is needed: the API group variant
-// only covers internal types.
+// TestRoundTrip fuzz-tests the v1 and v2 types through the scheme. There is
+// no internal version, so the external-types variant is needed: the API group
+// variant only covers internal types.
 func TestRoundTrip(t *testing.T) {
 	scheme := NewScheme("checkpoint.internal.example.com")
 	codecs := serializer.NewCodecFactory(scheme)

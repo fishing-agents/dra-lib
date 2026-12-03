@@ -22,11 +22,13 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 
 	v1 "github.com/Project-HAMi/dra-lib/api/checkpoint/v1"
+	v2 "github.com/Project-HAMi/dra-lib/api/checkpoint/v2"
 )
 
 // Install registers all checkpoint versions under group.
 func Install(scheme *runtime.Scheme, group string) {
 	utilruntime.Must(v1.AddToScheme(scheme, group))
+	utilruntime.Must(v2.AddToScheme(scheme, group))
 }
 
 // NewScheme returns a scheme that decodes any supported checkpoint version

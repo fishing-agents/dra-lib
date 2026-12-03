@@ -1,7 +1,7 @@
 CONTROLLER_GEN_VERSION ?= v0.17.0
 GOBIN ?= $(shell go env GOPATH)/bin
 
-CHECKPOINT_APIS := $(CURDIR)/api/checkpoint/v1
+CHECKPOINT_APIS := $(CURDIR)/api/checkpoint/v1 $(CURDIR)/api/checkpoint/v2
 HEADER := $(CURDIR)/.license-header.txt
 
 .PHONY: build vet test fmt-check tools generate generate-deepcopy verify-generate
