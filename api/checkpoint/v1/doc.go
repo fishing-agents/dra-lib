@@ -20,7 +20,7 @@ limitations under the License.
 // group the caller chooses, as dra-lib v0.1.0 wrote it. It is decode-only:
 // the store converts v1 files with v2.ConvertFromV1, which moves every
 // non-core member into the driver payload; nothing writes v1 again. The
-// vendor structs here stay for v0.1.0 importers and are not used by dra-lib.
+// vendor members of v0.1.0 files are payloads now (see package vendors).
 // Changes followed the Kubernetes [API changes] guidelines.
 //
 // [API changes]: https://github.com/kubernetes/community/blob/047598ce8b0932b9be921471dd301b6a82db210f/contributors/devel/sig-architecture/api_changes.md

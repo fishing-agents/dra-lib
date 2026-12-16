@@ -59,8 +59,6 @@ type PreparedClaim struct {
 	// +optional
 	// +listType=atomic
 	Devices []PreparedDevice `json:"devices,omitempty"`
-	// +optional
-	NVIDIA *NVIDIAClaim `json:"nvidia,omitempty"`
 }
 
 type PrepareState string
@@ -76,10 +74,6 @@ type PreparedDevice struct {
 	ContainerEdits *ContainerEdits `json:"containerEdits,omitempty"`
 	// +optional
 	Partition *Partition `json:"partition,omitempty"`
-	// +optional
-	AMD *AMDDevice `json:"amd,omitempty"`
-	// +optional
-	NVIDIA *NVIDIADevice `json:"nvidia,omitempty"`
 }
 
 // Device references the device in the kubelet DRA API.
@@ -122,10 +116,6 @@ type Partition struct {
 	// Cores is the percentage of the parent device's cores.
 	// +optional
 	Cores *int32 `json:"cores,omitempty"`
-	// +optional
-	AMD *AMDPartition `json:"amd,omitempty"`
-	// +optional
-	NVIDIA *NVIDIAPartition `json:"nvidia,omitempty"`
 }
 
 type PartitionModeKind string
@@ -142,8 +132,6 @@ type NodePartitioning struct {
 	// +listMapKey=device
 	// +listMapKey=kind
 	Modes []PartitionMode `json:"modes,omitempty"`
-	// +optional
-	AMD *AMDNodePartitioning `json:"amd,omitempty"`
 }
 
 type PartitionMode struct {
@@ -152,79 +140,4 @@ type PartitionMode struct {
 	Device string            `json:"device,omitempty"`
 	Kind   PartitionModeKind `json:"kind"`
 	Mode   string            `json:"mode"`
-}
-
-type AMDDevice struct {
-	// ShareKey identifies the allocation share this device represents.
-	// +optional
-	ShareKey string `json:"shareKey,omitempty"`
-}
-
-type AMDPartition struct {
-	// Slot is the partition slot this share was assigned on its GPU.
-	// +optional
-	Slot *int32 `json:"slot,omitempty"`
-	// ComputeUnits are the CUs given to this share of a whole GPU.
-	// +optional
-	// +listType=atomic
-	ComputeUnits []int32 `json:"computeUnits,omitempty"`
-}
-
-type AMDNodePartitioning struct {
-	// +optional
-	MemoryReload *AMDMemoryReload `json:"memoryReload,omitempty"`
-	// +optional
-	// +listType=atomic
-	AssignedSlots []AMDAssignedSlot `json:"assignedSlots,omitempty"`
-}
-
-// AMDMemoryReload records an in-flight KMM driver reload for a memory partition change.
-type AMDMemoryReload struct {
-	Mode        string      `json:"mode"`
-	TriggeredAt metav1.Time `json:"triggeredAt"`
-}
-
-// AMDAssignedSlot records the partition slot an allocation share holds.
-type AMDAssignedSlot struct {
-	GPUIndex int32  `json:"gpuIndex"`
-	ShareKey string `json:"shareKey"`
-	Slot     int32  `json:"slot"`
-}
-
-type NVIDIAClaim struct {
-	// Groups are the device groups of the claim that share a configuration,
-	// in prepare order. NVIDIADevice.Group indexes this list.
-	// +optional
-	// +listType=atomic
-	Groups []NVIDIADeviceGroup `json:"groups,omitempty"`
-}
-
-type NVIDIADeviceGroup struct {
-	// +optional
-	MPSControlDaemonID string `json:"mpsControlDaemonID,omitempty"`
-}
-
-type NVIDIADeviceType string
-
-const (
-	NVIDIADeviceTypeGPU  NVIDIADeviceType = "gpu"
-	NVIDIADeviceTypeMIG  NVIDIADeviceType = "mig"
-	NVIDIADeviceTypeVFIO NVIDIADeviceType = "vfio"
-)
-
-type NVIDIADevice struct {
-	// Group is the index of the device's group in NVIDIAClaim.Groups.
-	Group int32            `json:"group"`
-	Type  NVIDIADeviceType `json:"type"`
-	// UUID is the GPU UUID of gpu and vfio devices.
-	// +optional
-	UUID string `json:"uuid,omitempty"`
-}
-
-// NVIDIAPartition holds the MIG device identity of a hard partition.
-type NVIDIAPartition struct {
-	ParentMinor int32  `json:"parentMinor"`
-	GIID        int32  `json:"giID"`
-	CIID        int32  `json:"ciID"`
-	MIGUUID     string `json:"migUUID"`
 }
